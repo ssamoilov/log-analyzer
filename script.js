@@ -11,6 +11,7 @@ class LogAnalyzer {
         
         this.currentScenario = null;
         this.scenarioInterval = null;
+        this.lastLogTime = null;
         
         this.initElements();
         this.bindEvents();
@@ -50,6 +51,9 @@ class LogAnalyzer {
         
         // Uptime element
         this.uptimeCounter = document.getElementById('uptimeCounter');
+        
+        // Service filter
+        this.serviceFilter = document.querySelector('.service-filter');
     }
     
     bindEvents() {
@@ -80,8 +84,29 @@ class LogAnalyzer {
             cb.addEventListener('change', () => this.renderLogs());
         });
         
+        // Service filter
+        this.serviceFilter.addEventListener('change', () => this.renderLogs());
+        
+        // Search input
         document.querySelector('.search-input').addEventListener('input', (e) => {
-            this.filterLogs(e.target.value);
+            this.renderLogs();
+        });
+        
+        // Close details on ESC key
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this.hideDetails();
+            }
+        });
+        
+        // Prevent event propagation in details panel
+        this.logDetails.addEventListener('click', (e) => {
+            e.stopPropagation();
+        });
+        
+        // Close details when clicking outside
+        document.addEventListener('click', () => {
+            this.hideDetails();
         });
     }
     
@@ -125,6 +150,7 @@ class LogAnalyzer {
         
         this.logs.unshift(log);
         this.logCounters[logData.level]++;
+        this.lastLogTime = new Date();
         this.updateStats();
         this.renderLogs();
         
@@ -157,6 +183,17 @@ class LogAnalyzer {
     startScenario(scenario) {
         this.stopScenario();
         this.currentScenario = scenario;
+        
+        // Добавляем лог о запуске сценария
+        this.addRealLog({
+            timestamp: this.getFormattedTimestamp(),
+            level: 'INFO',
+            service: 'scenario-manager',
+            host: 'localhost',
+            thread: 'scenario-runner',
+            message: `Сценарий "${scenario}" запущен`,
+            context: { scenario: scenario, timestamp: new Date().toISOString() }
+        });
         
         const scenarios = {
             microservice: () => this.generateMicroserviceLogs(),
@@ -223,6 +260,12 @@ class LogAnalyzer {
                 level: 'WARN',
                 message: `Circuit breaker opened for ${service}-dependency`,
                 context: { failureRate: '65%', threshold: '50%' }
+            },
+            {
+                level: 'ERROR',
+                message: `Failed to communicate with ${service}`,
+                exception: 'Connection refused',
+                stackTrace: 'at com.netflix.hystrix.HystrixCommand.execute(HystrixCommand.java:302)'
             }
         ];
         
@@ -232,9 +275,11 @@ class LogAnalyzer {
             timestamp: this.getFormattedTimestamp(),
             level: log.level,
             service: service,
-            host: `pod-${service}-${Math.floor(Math.random() * 5)}`,
+            host: `pod-${service.replace('-service', '')}-${Math.floor(Math.random() * 5)}`,
             thread: `http-nio-8080-exec-${Math.floor(Math.random() * 20)}`,
             message: log.message,
+            exception: log.exception,
+            stackTrace: log.stackTrace,
             context: log.context
         });
     }
@@ -250,18 +295,44 @@ class LogAnalyzer {
         const query = queries[Math.floor(Math.random() * queries.length)];
         const duration = (Math.random() * 500 + 10).toFixed(2);
         
+        const logTypes = [
+            {
+                level: duration > 200 ? 'WARN' : 'INFO',
+                message: `Query executed in ${duration}ms: ${query}`,
+                context: { 
+                    query: query,
+                    duration: `${duration}ms`,
+                    rows: Math.floor(Math.random() * 10000)
+                }
+            },
+            {
+                level: 'ERROR',
+                message: 'Database connection pool exhausted',
+                exception: 'org.apache.tomcat.jdbc.pool.PoolExhaustedException',
+                stackTrace: 'at org.apache.tomcat.jdbc.pool.ConnectionPool.borrowConnection(ConnectionPool.java:782)'
+            },
+            {
+                level: 'WARN',
+                message: 'Deadlock detected',
+                context: { 
+                    transactionIds: [Math.random().toString(36).substr(2, 8), Math.random().toString(36).substr(2, 8)],
+                    tables: ['orders', 'inventory']
+                }
+            }
+        ];
+        
+        const log = logTypes[Math.floor(Math.random() * logTypes.length)];
+        
         this.addRealLog({
             timestamp: this.getFormattedTimestamp(),
-            level: duration > 200 ? 'WARN' : 'INFO',
-            service: 'postgresql',
+            level: log.level,
+            service: 'database',
             host: 'db-master-01',
             thread: 'pool-1-thread-3',
-            message: `Slow query detected (${duration}ms): ${query}`,
-            context: { 
-                query: query,
-                duration: `${duration}ms`,
-                explain: { rows: 15000, loops: 1 }
-            }
+            message: log.message,
+            exception: log.exception,
+            stackTrace: log.stackTrace,
+            context: log.context
         });
     }
     
@@ -282,6 +353,11 @@ class LogAnalyzer {
                 message: 'JWT token validation failed: Signature verification failed',
                 exception: 'io.jsonwebtoken.SignatureException: JWT signature does not match locally computed signature',
                 stackTrace: 'at io.jsonwebtoken.impl.DefaultJwtParser.parse(DefaultJwtParser.java:354)\nat com.auth.service.JwtValidator.validate(JwtValidator.java:45)'
+            },
+            {
+                level: 'DEBUG',
+                message: 'Session created successfully',
+                context: { sessionId: Math.random().toString(36).substr(2, 16), ttl: 3600 }
             }
         ];
         
@@ -320,7 +396,8 @@ class LogAnalyzer {
             context: {
                 clientIp: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`,
                 userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                correlationId: this.generateCorrelationId()
+                correlationId: this.generateCorrelationId(),
+                requestId: Math.random().toString(36).substr(2, 12)
             }
         });
     }
@@ -341,6 +418,11 @@ class LogAnalyzer {
                 level: 'ERROR',
                 message: 'Failed to pull image "user-service:v1.2.3": rpc error: code = Unknown',
                 context: { image: 'user-service:v1.2.3', registry: 'registry.internal' }
+            },
+            {
+                level: 'DEBUG',
+                message: 'Container started successfully',
+                context: { container: 'app', image: 'nginx:alpine', restartCount: 0 }
             }
         ];
         
@@ -381,6 +463,14 @@ class LogAnalyzer {
                     userId: `user_${Math.floor(Math.random() * 1000)}`,
                     amount: (Math.random() * 5000).toFixed(2),
                     riskScore: 0.78
+                }
+            },
+            {
+                level: 'DEBUG',
+                message: 'Payment validation passed',
+                context: { 
+                    validationRules: ['amount', 'currency', 'card'],
+                    time: '15ms'
                 }
             }
         ];
@@ -523,13 +613,27 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
         
         const searchText = document.querySelector('.search-input').value.toLowerCase();
         
+        // Получаем выбранные сервисы из мультиселекта
+        const selectedServices = Array.from(this.serviceFilter.selectedOptions)
+            .map(option => option.value);
+        const showAllServices = selectedServices.includes('all');
+        
         const filteredLogs = this.logs.filter(log => {
+            // Фильтр по уровню
             const levelMatch = activeLevels.includes(log.level);
+            if (!levelMatch) return false;
+            
+            // Фильтр по сервису
+            const serviceMatch = showAllServices || selectedServices.includes(log.service);
+            if (!serviceMatch) return false;
+            
+            // Поиск по тексту
             const searchMatch = !searchText || 
                 log.raw.toLowerCase().includes(searchText) ||
+                (log.message && log.message.toLowerCase().includes(searchText)) ||
                 (log.context && JSON.stringify(log.context).toLowerCase().includes(searchText));
             
-            return levelMatch && searchMatch;
+            return searchMatch;
         });
         
         if (filteredLogs.length === 0) {
@@ -545,23 +649,50 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
         
         this.logOutput.innerHTML = filteredLogs.map(log => `
             <div class="log-entry ${log.level.toLowerCase()}" data-log-id="${log.id}">
-                <span class="log-timestamp">${log.timestamp}</span>
-                <span class="log-level ${log.level}">${log.level}</span>
-                ${log.service ? `<span class="log-service">[${log.service}]</span>` : ''}
-                ${log.thread ? `<span class="log-thread">${log.thread}</span>` : ''}
-                <span class="log-message">${log.message}</span>
-                ${log.exception ? `<div class="log-exception">${log.exception}</div>` : ''}
-                ${log.stackTrace ? `<pre class="log-stacktrace">${log.stackTrace}</pre>` : ''}
+                <div class="log-entry-header">
+                    <span class="log-timestamp">${log.timestamp}</span>
+                    <span class="log-level ${log.level.toLowerCase()}">${log.level}</span>
+                    ${log.service ? `<span class="log-service">${log.service}</span>` : ''}
+                    ${log.host ? `<span class="log-host">${log.host}</span>` : ''}
+                </div>
+                <div class="log-message">${log.message}</div>
+                ${log.exception ? `<div class="log-exception"><i class="fas fa-exclamation-triangle"></i> ${log.exception}</div>` : ''}
+                ${log.stackTrace ? `<div class="stack-trace-toggle"><i class="fas fa-code"></i> Показать stack trace</div>` : ''}
             </div>
         `).join('');
         
         // Добавляем обработчики кликов на логи
         document.querySelectorAll('.log-entry').forEach(entry => {
             entry.addEventListener('click', (e) => {
+                // Не открываем детали при клике на toggle
+                if (e.target.closest('.stack-trace-toggle')) {
+                    e.stopPropagation();
+                    const toggle = e.target.closest('.stack-trace-toggle');
+                    const logId = entry.dataset.logId;
+                    const log = this.logs.find(l => l.id == logId);
+                    
+                    if (log && log.stackTrace) {
+                        const isVisible = entry.classList.contains('show-stacktrace');
+                        if (isVisible) {
+                            entry.classList.remove('show-stacktrace');
+                            toggle.innerHTML = '<i class="fas fa-code"></i> Показать stack trace';
+                        } else {
+                            entry.classList.add('show-stacktrace');
+                            const stackTraceHtml = `<pre class="log-stacktrace">${log.stackTrace}</pre>`;
+                            const stackTraceDiv = document.createElement('div');
+                            stackTraceDiv.innerHTML = stackTraceHtml;
+                            toggle.after(stackTraceDiv.firstChild);
+                            toggle.innerHTML = '<i class="fas fa-code"></i> Скрыть stack trace';
+                        }
+                    }
+                    return;
+                }
+                
                 const logId = e.currentTarget.dataset.logId;
                 const log = this.logs.find(l => l.id == logId);
                 if (log) {
                     this.showLogDetails(log);
+                    e.stopPropagation();
                 }
             });
         });
@@ -570,6 +701,7 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
     showLogDetails(log) {
         this.detailTimestamp.textContent = log.timestamp;
         this.detailLevel.textContent = log.level;
+        this.detailLevel.className = `detail-value ${log.level.toLowerCase()}`;
         this.detailService.textContent = log.service || '-';
         this.detailHost.textContent = log.host || '-';
         this.detailMessage.textContent = log.message || '-';
@@ -583,22 +715,23 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
         this.logDetails.classList.remove('show');
     }
     
-    filterLogs(searchText) {
-        this.renderLogs();
-    }
-    
     updateStats() {
         this.totalLogsElement.textContent = this.logs.length;
         this.errorCountElement.textContent = this.logCounters.ERROR;
         
-        if (this.logs.length > 0) {
-            const lastLog = this.logs[0];
-            this.lastLogTimeElement.textContent = lastLog.timestamp.split(' ')[1].substr(0, 8);
+        if (this.lastLogTime) {
+            const timeStr = this.lastLogTime.toLocaleTimeString('ru-RU', { 
+                hour12: false,
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+            });
+            this.lastLogTimeElement.textContent = timeStr;
         }
     }
     
     startUptimeCounter() {
-        let seconds = 72 * 3600 + 15 * 60 + 43; // Начальное значение 72:15:43
+        let seconds = 72 * 3600 + 15 * 60 + 43;
         
         setInterval(() => {
             seconds++;
@@ -616,8 +749,10 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
     startMetricsUpdate() {
         setInterval(() => {
             // Обновляем метрики
-            const logsPerSec = (Math.random() * 5 + 8).toFixed(1);
-            const errorRate = (Math.random() * 3 + 0.5).toFixed(1);
+            const logsPerSec = this.logs.length > 0 ? 
+                (Math.random() * 5 + 8).toFixed(1) : '0.0';
+            const errorRate = this.logs.length > 0 ?
+                ((this.logCounters.ERROR / this.logs.length) * 100).toFixed(1) : '0.0';
             const latency = Math.floor(Math.random() * 100 + 100);
             const memory = Math.floor(Math.random() * 10 + 70);
             
@@ -628,6 +763,7 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
             
             // Динамически меняем цвет в зависимости от значений
             this.errorRateElement.className = `metric-value ${errorRate > 2 ? 'error' : ''}`;
+            this.latencyElement.className = `metric-value ${latency > 180 ? 'warning' : ''}`;
             this.memoryElement.className = `metric-value ${memory > 85 ? 'error' : memory > 75 ? 'warning' : ''}`;
         }, 3000);
     }
@@ -635,6 +771,8 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
     clearLogs() {
         this.logs = [];
         this.logCounters = { ERROR: 0, WARN: 0, INFO: 0, DEBUG: 0 };
+        this.lastLogTime = null;
+        this.stopScenario();
         this.updateStats();
         this.renderLogs();
         
@@ -648,6 +786,11 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
     }
     
     exportLogs() {
+        if (this.logs.length === 0) {
+            alert('Нет логов для экспорта');
+            return;
+        }
+        
         const logText = this.logs.map(log => log.raw).join('\n\n');
         const blob = new Blob([logText], { type: 'text/plain' });
         const url = URL.createObjectURL(blob);
@@ -659,6 +802,14 @@ at org.apache.http.impl.io.SessionInputBufferImpl.streamRead(SessionInputBufferI
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        
+        this.addRealLog({
+            timestamp: this.getFormattedTimestamp(),
+            level: 'INFO',
+            service: 'log-analyzer',
+            host: 'localhost',
+            message: `Экспортировано ${this.logs.length} логов`
+        });
     }
     
     scrollToTop() {
